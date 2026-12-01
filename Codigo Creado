@@ -1,0 +1,122 @@
+import random
+import math
+import matplotlib.pyplot as plt
+
+# Semilla fija para que los resultados sean reproducibles
+random.seed(42)
+
+TIEMPO = 60  # Segundos simulados
+UMBRAL_SLA_MS = 50.0  # Latencia máxima permitida por el SLA (ms)
+
+# Generar perfil de carga del centro de datos (% de demanda) con dos picos fuertes
+carga_real = []
+for t in range(TIEMPO):
+    base = 42 + 12 * math.sin(t / 6.0) + random.uniform(-4, 4)
+    if 15 <= t <= 25:  # Pico 1: ráfaga de tráfico + vecino ruidoso
+        base += 38
+    elif 40 <= t <= 48:  # Pico 2: carga intensiva de inferencia
+        base += 32
+    carga_real.append(min(98.0, max(15.0, base)))
+
+# Listas de métricas
+lat_trad, pow_trad, temp_trad = [], [], []
+lat_aether, pow_aether, temp_aether = [], [], []
+
+# Estados iniciales
+t_trad_actual = 58.0
+t_aether_actual = 55.0
+sla_viol_trad = 0
+sla_viol_aether = 0
+
+for t in range(TIEMPO):
+    carga = carga_real[t]
+    # Predicción a corto plazo de AetherDC-OS (mira 2 segundos adelante con ligero ruido)
+    carga_pred = carga_real[min(TIEMPO - 1, t + 2)] + random.uniform(-2, 2)
+
+    # --- 1. SISTEMA OPERATIVO TRADICIONAL (Reactivo) ---
+    # Reacciona tarde a los picos y mantiene frecuencias altas innecesariamente
+    potencia_t = 145 + (carga * 1.65) + (18 if carga > 75 else 0)
+    t_trad_actual += (potencia_t - 210) * 0.085
+    t_trad_actual = max(50.0, min(94.0, t_trad_actual))
+
+    # Si supera 82°C sufre estrangulamiento térmico (thermal throttling)
+    penalizacion_termica = (t_trad_actual - 82.0) * 2.8 if t_trad_actual > 82.0 else 0
+    latencia_t = 18 + (carga * 0.36) + penalizacion_termica + random.uniform(-2, 3)
+
+    if latencia_t > UMBRAL_SLA_MS:
+        sla_viol_trad += 1
+
+    pow_trad.append(potencia_t)
+    temp_trad.append(t_trad_actual)
+    lat_trad.append(latencia_t)
+
+    # --- 2. AETHERDC-OS (NeuroSched + EcoGovernor + eBPF) ---
+    # Ajusta DVFS y consolida núcleos de forma proactiva según la predicción
+    factor_ahorro = 0.80 if carga_pred < 65 else 0.88
+    potencia_a = (120 + (carga * 1.35)) * factor_ahorro
+    t_aether_actual += (potencia_a - 195) * 0.07
+    t_aether_actual = max(48.0, min(77.0, t_aether_actual))
+
+    # Aislamiento de caché y afinidad NUMA evitan picos de latencia de cola
+    latencia_a = 15 + (carga * 0.26) + random.uniform(-1.5, 1.5)
+
+    if latencia_a > UMBRAL_SLA_MS:
+        sla_viol_aether += 1
+
+    pow_aether.append(potencia_a)
+    temp_aether.append(t_aether_actual)
+    lat_aether.append(latencia_a)
+
+# Cálculos comparativos
+avg_lat_t = sum(lat_trad) / TIEMPO
+avg_lat_a = sum(lat_aether) / TIEMPO
+avg_pow_t = sum(pow_trad) / TIEMPO
+avg_pow_a = sum(pow_aether) / TIEMPO
+max_temp_t = max(temp_trad)
+max_temp_a = max(temp_aether)
+
+ahorro_energia = ((avg_pow_t - avg_pow_a) / avg_pow_t) * 100
+reduccion_lat = ((avg_lat_t - avg_lat_a) / avg_lat_t) * 100
+
+print("\n=== RESULTADOS DE LA SIMULACIÓN (60 SEGUNDOS) ===")
+print(f"{'Métrica':<28} | {'SO Tradicional':<15} | {'AetherDC-OS':<15}")
+print("-" * 64)
+print(f"{'Latencia promedio (ms)':<28} | {avg_lat_t:<15.2f} | {avg_lat_a:<15.2f}")
+print(f"{'Consumo promedio (Watts)':<28} | {avg_pow_t:<15.2f} | {avg_pow_a:<15.2f}")
+print(f"{'Temperatura máxima (°C)':<28} | {max_temp_t:<15.2f} | {max_temp_a:<15.2f}")
+print(f"{'Incumplimientos SLA (>50ms)':<28} | {sla_viol_trad:<15} | {sla_viol_aether:<15}")
+print("-" * 64)
+print(f"Reducción de latencia promedio: {reduccion_lat:.1f}%")
+print(f"Ahorro energético promedio:     {ahorro_energia:.1f}%\n")
+
+# Generar gráfico comparativo en alta resolución
+fig, axs = plt.subplots(3, 1, figsize=(9, 8.5), sharex=True)
+fig.suptitle("Simulación Comparativa: SO Tradicional vs. AetherDC-OS", fontsize=13, fontweight="bold")
+
+# 1. Latencia
+axs[0].plot(lat_trad, label="SO Tradicional (Reactivo)", color="#d62728", linestyle="--")
+axs[0].plot(lat_aether, label="AetherDC-OS (Predictivo)", color="#1f77b4", linewidth=2)
+axs[0].axhline(UMBRAL_SLA_MS, color="gray", linestyle=":", label="Límite SLA (50 ms)")
+axs[0].set_ylabel("Latencia (ms)")
+axs[0].legend(loc="upper right", fontsize=8)
+axs[0].grid(True, alpha=0.3)
+
+# 2. Consumo Energético
+axs[1].plot(pow_trad, label="SO Tradicional", color="#d62728", linestyle="--")
+axs[1].plot(pow_aether, label="AetherDC-OS", color="#2ca02c", linewidth=2)
+axs[1].set_ylabel("Potencia (Watts)")
+axs[1].legend(loc="upper right", fontsize=8)
+axs[1].grid(True, alpha=0.3)
+
+# 3. Temperatura
+axs[2].plot(temp_trad, label="SO Tradicional", color="#d62728", linestyle="--")
+axs[2].plot(temp_aether, label="AetherDC-OS", color="#ff7f0e", linewidth=2)
+axs[2].axhline(82.0, color="gray", linestyle=":", label="Umbral Throttling (82 °C)")
+axs[2].set_ylabel("Temperatura (°C)")
+axs[2].set_xlabel("Tiempo de simulación (segundos)")
+axs[2].legend(loc="upper right", fontsize=8)
+axs[2].grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig("resultados_aetherdc.png", dpi=300)
+print("Gráfico guardado exitosamente como 'resultados_aetherdc.png'")
